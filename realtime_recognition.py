@@ -1,6 +1,6 @@
 """
 Sistema de Reconocimiento LSC - Reconocimiento en Tiempo Real
-Interfaz gráfica con procesamiento de video en vivo
+Interfaz gráfica con procesamiento de video en vivo y seguimiento automático de mano
 """
 
 import cv2
@@ -18,17 +18,182 @@ import os
 from config import Config
 from model import ImprovedLSCNet
 from preprocessing import ImagePreprocessor
-from hand_detector import HandDetector
+
+
+class HandTracker:
+    """Detector y seguidor de manos usando MediaPipe o contornos"""
+    
+    def __init__(self):
+        self.use_mediapipe = False
+        self.mp_hands = None
+        self.hands = None
+        
+        # Intentar cargar MediaPipe
+        try:
+            import mediapipe as mp
+            self.mp_hands = mp.solutions.hands
+            self.hands = self.mp_hands.Hands(
+                static_image_mode=False,
+                max_num_hands=1,
+                min_detection_confidence=0.5,
+                min_tracking_confidence=0.5
+            )
+            self.use_mediapipe = True
+            print("✓ MediaPipe activado para detección de manos")
+        except ImportError:
+            print("⚠️  MediaPipe no disponible, usando detección por contornos")
+        
+        # Parámetros para detección por contornos (fallback)
+        self.bg_subtractor = cv2.createBackgroundSubtractorMOG2(
+            history=500, varThreshold=16, detectShadows=True
+        )
+        
+        # Suavizado de bbox
+        self.bbox_buffer = deque(maxlen=5)
+        self.last_valid_bbox = None
+    
+    def detect_hand_mediapipe(self, frame):
+        """Detecta mano usando MediaPipe"""
+        frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+        results = self.hands.process(frame_rgb)
+        
+        if results.multi_hand_landmarks:
+            hand_landmarks = results.multi_hand_landmarks[0]
+            
+            # Obtener bbox de los landmarks
+            h, w, _ = frame.shape
+            x_coords = [lm.x * w for lm in hand_landmarks.landmark]
+            y_coords = [lm.y * h for lm in hand_landmarks.landmark]
+            
+            x1 = int(min(x_coords))
+            y1 = int(min(y_coords))
+            x2 = int(max(x_coords))
+            y2 = int(max(y_coords))
+            
+            # Expandir bbox para capturar toda la mano
+            margin = 40
+            x1 = max(0, x1 - margin)
+            y1 = max(0, y1 - margin)
+            x2 = min(w, x2 + margin)
+            y2 = min(h, y2 + margin)
+            
+            # Hacer el bbox cuadrado
+            width = x2 - x1
+            height = y2 - y1
+            size = max(width, height)
+            
+            center_x = (x1 + x2) // 2
+            center_y = (y1 + y2) // 2
+            
+            x1 = max(0, center_x - size // 2)
+            y1 = max(0, center_y - size // 2)
+            x2 = min(w, x1 + size)
+            y2 = min(h, y1 + size)
+            
+            return (x1, y1, x2, y2), hand_landmarks
+        
+        return None, None
+    
+    def detect_hand_contours(self, frame):
+        """Detecta mano usando detección de contornos (fallback)"""
+        # Convertir a YCrCb para mejor detección de piel
+        ycrcb = cv2.cvtColor(frame, cv2.COLOR_BGR2YCrCb)
+        
+        # Rango de color de piel en YCrCb
+        lower_skin = np.array([0, 133, 77], dtype=np.uint8)
+        upper_skin = np.array([255, 173, 127], dtype=np.uint8)
+        
+        # Máscara de piel
+        mask = cv2.inRange(ycrcb, lower_skin, upper_skin)
+        
+        # Limpieza morfológica
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel, iterations=2)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel, iterations=2)
+        
+        # Blur para reducir ruido
+        mask = cv2.GaussianBlur(mask, (5, 5), 0)
+        
+        # Encontrar contornos
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        
+        if contours:
+            # Obtener el contorno más grande
+            largest_contour = max(contours, key=cv2.contourArea)
+            area = cv2.contourArea(largest_contour)
+            
+            # Filtrar contornos muy pequeños
+            if area > 5000:
+                x, y, w, h = cv2.boundingRect(largest_contour)
+                
+                # Expandir bbox
+                margin = 30
+                x1 = max(0, x - margin)
+                y1 = max(0, y - margin)
+                x2 = min(frame.shape[1], x + w + margin)
+                y2 = min(frame.shape[0], y + h + margin)
+                
+                # Hacer cuadrado
+                width = x2 - x1
+                height = y2 - y1
+                size = max(width, height)
+                
+                center_x = (x1 + x2) // 2
+                center_y = (y1 + y2) // 2
+                
+                x1 = max(0, center_x - size // 2)
+                y1 = max(0, center_y - size // 2)
+                x2 = min(frame.shape[1], x1 + size)
+                y2 = min(frame.shape[0], y1 + size)
+                
+                return (x1, y1, x2, y2), mask
+        
+        return None, mask
+    
+    def smooth_bbox(self, bbox):
+        """Suaviza el bbox con promedio móvil"""
+        if bbox is None:
+            return self.last_valid_bbox
+        
+        self.bbox_buffer.append(bbox)
+        
+        if len(self.bbox_buffer) >= 3:
+            # Promedio de las últimas detecciones
+            avg_bbox = [
+                int(np.mean([b[i] for b in self.bbox_buffer]))
+                for i in range(4)
+            ]
+            self.last_valid_bbox = tuple(avg_bbox)
+            return tuple(avg_bbox)
+        
+        self.last_valid_bbox = bbox
+        return bbox
+    
+    def detect_hand(self, frame):
+        """Detecta y rastrea la mano en el frame"""
+        bbox = None
+        extra_data = None
+        
+        if self.use_mediapipe:
+            bbox, extra_data = self.detect_hand_mediapipe(frame)
+        
+        if bbox is None:
+            bbox, extra_data = self.detect_hand_contours(frame)
+        
+        # Suavizar bbox
+        bbox = self.smooth_bbox(bbox)
+        
+        return bbox, extra_data
 
 
 class RealtimeRecognizer:
-    """Reconocedor en tiempo real con suavizado de predicciones"""
+    """Reconocedor en tiempo real con seguimiento automático de mano"""
     
     def __init__(self, model_path=Config.MODEL_PATH):
         self.device = Config.DEVICE
         
         self.model = ImprovedLSCNet().to(self.device)
-        self.hand_detector = HandDetector()  # Detector automático de manos
+        self.hand_tracker = HandTracker()
         
         if os.path.exists(model_path):
             print(f"📦 Cargando modelo desde {model_path}")
@@ -44,6 +209,7 @@ class RealtimeRecognizer:
         self.prediction_buffer = deque(maxlen=Config.PREDICTION_BUFFER_SIZE)
         self.fps = 0
         self.last_time = time.time()
+        self.hand_detected = False
     
     def start_camera(self, camera_index=0):
         """Inicia la captura de video"""
@@ -62,20 +228,26 @@ class RealtimeRecognizer:
     def predict_frame(self, frame, bbox=None):
         """
         Predice la letra LSC en un frame
-        Si bbox es None, usa el frame completo
-        Retorna: (letra, confianza, probabilidades)
+        bbox: (x1, y1, x2, y2) región de la mano
         """
-        # Si hay bbox, recortar la región de interés
-        if bbox is not None:
-            x1, y1, x2, y2 = bbox
-            roi = frame[y1:y2, x1:x2]
-            if roi.size == 0:
-                return "?", 0.0, np.zeros(len(Config.ALPHABET))
-        else:
-            roi = frame
+        if bbox is None:
+            self.hand_detected = False
+            return "?", 0.0, np.zeros(len(Config.ALPHABET))
         
-        # Preprocesar con pipeline completo
-        processed = ImagePreprocessor.preprocess(roi)
+        self.hand_detected = True
+        
+        # Extraer ROI
+        x1, y1, x2, y2 = bbox
+        roi = frame[y1:y2, x1:x2]
+        
+        if roi.size == 0 or roi.shape[0] < 20 or roi.shape[1] < 20:
+            return "?", 0.0, np.zeros(len(Config.ALPHABET))
+        
+        # Preprocesar
+        try:
+            processed = ImagePreprocessor.preprocess(roi)
+        except Exception as e:
+            return "?", 0.0, np.zeros(len(Config.ALPHABET))
         
         # Convertir a tensor
         tensor = torch.FloatTensor(processed).unsqueeze(0).unsqueeze(0)
@@ -110,12 +282,12 @@ class RealtimeRecognizer:
         current_time = time.time()
         fps = 1 / (current_time - self.last_time + 1e-6)
         self.last_time = current_time
-        self.fps = 0.9 * self.fps + 0.1 * fps  # Suavizado
+        self.fps = 0.9 * self.fps + 0.1 * fps
         return self.fps
 
 
 class LSCRecognizerGUI:
-    """Interfaz gráfica para reconocimiento en tiempo real"""
+    """Interfaz gráfica para reconocimiento en tiempo real con seguimiento de mano"""
     
     def __init__(self, root):
         self.root = root
@@ -183,6 +355,16 @@ class LSCRecognizerGUI:
             fg='#888888'
         )
         self.label_status.pack(side='left', padx=20)
+        
+        # Label de detección de mano
+        self.label_hand_status = tk.Label(
+            control_frame,
+            text="Mano: No detectada",
+            font=('Arial', 11),
+            bg='#1e1e1e',
+            fg='#ff8800'
+        )
+        self.label_hand_status.pack(side='left', padx=20)
         
         # Frame para video
         video_frame = tk.Frame(main_frame, bg='#2a2a2a', relief='solid', bd=2)
@@ -252,6 +434,15 @@ class LSCRecognizerGUI:
             fg='#888888'
         )
         self.label_device.pack(side='left', padx=10)
+        
+        tracker_info = tk.Label(
+            info_frame,
+            text="🎯 Seguimiento automático activado",
+            font=('Arial', 10),
+            bg='#1e1e1e',
+            fg='#00ff88'
+        )
+        tracker_info.pack(side='left', padx=10)
     
     def toggle_camera(self):
         """Inicia o detiene la cámara"""
@@ -270,53 +461,109 @@ class LSCRecognizerGUI:
             self.label_status.config(text="Estado: Inactivo", fg='#888888')
             self.label_prediction.config(text="---")
             self.label_confidence.config(text="Confianza: ---%")
+            self.label_hand_status.config(text="Mano: No detectada", fg='#888888')
     
     def process_video(self):
-        """Procesa el video en tiempo real"""
+        """Procesa el video en tiempo real con seguimiento de mano"""
         while self.is_camera_on and self.recognizer.cap and self.recognizer.cap.isOpened():
             ret, frame = self.recognizer.cap.read()
             if not ret:
                 break
             
-            # Predicción
-            letter, conf, probs = self.recognizer.predict_frame(frame)
+            # Detectar mano
+            bbox, extra_data = self.recognizer.hand_tracker.detect_hand(frame)
+            
+            # Predecir solo si hay mano detectada
+            if bbox:
+                letter, conf, probs = self.recognizer.predict_frame(frame, bbox)
+            else:
+                letter, conf = "?", 0.0
+            
             fps = self.recognizer.calculate_fps()
             
             # Dibujar en el frame
             display = frame.copy()
-            
-            # ROI (región de interés)
             h, w = display.shape[:2]
-            roi_size = 300
-            x1 = (w - roi_size) // 2
-            y1 = (h - roi_size) // 2
-            x2 = x1 + roi_size
-            y2 = y1 + roi_size
             
-            # Dibujar ROI
-            cv2.rectangle(display, (x1, y1), (x2, y2), (0, 255, 136), 2)
+            # Dibujar bbox de seguimiento
+            if bbox:
+                x1, y1, x2, y2 = bbox
+                
+                # Color según confianza
+                if conf >= Config.CONFIDENCE_THRESHOLD:
+                    color = (0, 255, 136)  # Verde - buena predicción
+                    thickness = 3
+                else:
+                    color = (0, 165, 255)  # Naranja - mano detectada pero baja confianza
+                    thickness = 2
+                
+                # Dibujar rectángulo principal
+                cv2.rectangle(display, (x1, y1), (x2, y2), color, thickness)
+                
+                # Dibujar esquinas decorativas
+                corner_length = 20
+                cv2.line(display, (x1, y1), (x1 + corner_length, y1), color, thickness + 1)
+                cv2.line(display, (x1, y1), (x1, y1 + corner_length), color, thickness + 1)
+                cv2.line(display, (x2, y1), (x2 - corner_length, y1), color, thickness + 1)
+                cv2.line(display, (x2, y1), (x2, y1 + corner_length), color, thickness + 1)
+                cv2.line(display, (x1, y2), (x1 + corner_length, y2), color, thickness + 1)
+                cv2.line(display, (x1, y2), (x1, y2 - corner_length), color, thickness + 1)
+                cv2.line(display, (x2, y2), (x2 - corner_length, y2), color, thickness + 1)
+                cv2.line(display, (x2, y2), (x2, y2 - corner_length), color, thickness + 1)
+                
+                # Etiqueta sobre el bbox
+                label_text = f"{letter} ({conf*100:.0f}%)"
+                (label_w, label_h), _ = cv2.getTextSize(
+                    label_text, cv2.FONT_HERSHEY_SIMPLEX, 0.7, 2
+                )
+                
+                cv2.rectangle(display, (x1, y1 - label_h - 10), 
+                            (x1 + label_w + 10, y1), color, -1)
+                cv2.putText(display, label_text, (x1 + 5, y1 - 5),
+                           cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 0), 2)
             
-            # Mostrar predicción en el frame
-            if conf >= Config.CONFIDENCE_THRESHOLD:
-                color = (0, 255, 136)  # Verde
-                status = "✓"
+            # Panel de información
+            panel_height = 120
+            cv2.rectangle(display, (0, 0), (w, panel_height), (0, 0, 0), -1)
+            cv2.rectangle(display, (0, 0), (w, panel_height), (50, 50, 50), 2)
+            
+            # Estado de detección
+            if bbox:
+                status_text = "MANO DETECTADA"
+                status_color = (0, 255, 136)
             else:
-                color = (136, 136, 136)  # Gris
-                status = "?"
+                status_text = "BUSCANDO MANO..."
+                status_color = (136, 136, 255)
             
-            # Fondo para el texto
-            cv2.rectangle(display, (10, 10), (250, 100), (0, 0, 0), -1)
-            cv2.rectangle(display, (10, 10), (250, 100), color, 2)
+            cv2.putText(display, status_text, (20, 35),
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.8, status_color, 2)
             
-            # Texto (FONT_HERSHEY_SIMPLEX con grosor 4 simula bold)
-            cv2.putText(display, f"{status} {letter}", (20, 60),
-                       cv2.FONT_HERSHEY_SIMPLEX, 1.5, color, 4)
-            cv2.putText(display, f"{conf*100:.1f}%", (20, 90),
+            # Predicción actual
+            if conf >= Config.CONFIDENCE_THRESHOLD:
+                pred_color = (0, 255, 136)
+                status_icon = "✓"
+            else:
+                pred_color = (136, 136, 136)
+                status_icon = "?"
+            
+            cv2.putText(display, f"Prediccion: {status_icon} {letter}", (20, 70),
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.9, pred_color, 2)
+            cv2.putText(display, f"Confianza: {conf*100:.1f}%", (20, 100),
                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
             
-            # FPS
-            cv2.putText(display, f"FPS: {fps:.1f}", (w - 120, 30),
-                       cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
+            # FPS en esquina superior derecha
+            cv2.putText(display, f"FPS: {fps:.1f}", (w - 120, 35),
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+            
+            # Instrucciones
+            if not bbox:
+                instruction = "Coloque su mano frente a la camara"
+                (inst_w, inst_h), _ = cv2.getTextSize(
+                    instruction, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2
+                )
+                cv2.putText(display, instruction, 
+                           ((w - inst_w) // 2, h - 30),
+                           cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
             
             # Convertir para mostrar en canvas
             display_rgb = cv2.cvtColor(display, cv2.COLOR_BGR2RGB)
@@ -326,11 +573,11 @@ class LSCRecognizerGUI:
             # Actualizar canvas
             try:
                 self.canvas.create_image(0, 0, anchor='nw', image=imgtk)
-                self.canvas.imgtk = imgtk  # Prevenir garbage collection
+                self.canvas.imgtk = imgtk
             except Exception:
                 pass
             
-            # Actualizar labels
+            # Actualizar labels de la GUI
             self.label_prediction.config(text=letter)
             
             if conf >= Config.CONFIDENCE_THRESHOLD:
@@ -346,7 +593,18 @@ class LSCRecognizerGUI:
             
             self.label_fps.config(text=f"FPS: {fps:.1f}")
             
-            # Delay para UI
+            # Estado de detección de mano
+            if bbox:
+                self.label_hand_status.config(
+                    text="Mano: ✓ Detectada",
+                    fg='#00ff88'
+                )
+            else:
+                self.label_hand_status.config(
+                    text="Mano: ✗ No detectada",
+                    fg='#ff8800'
+                )
+            
             time.sleep(0.01)
     
     def on_closing(self):
@@ -363,7 +621,7 @@ def run_realtime_recognition():
         print(f"Ejecute: python train.py")
         return
     
-    print("\n🚀 Iniciando reconocimiento en tiempo real...\n")
+    print("\n🚀 Iniciando reconocimiento en tiempo real con seguimiento automático...\n")
     
     root = tk.Tk()
     app = LSCRecognizerGUI(root)
