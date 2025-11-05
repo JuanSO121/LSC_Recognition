@@ -1,6 +1,5 @@
 """
 Sistema de Reconocimiento LSC - Entrenamiento
-Entrenamiento con técnicas avanzadas de optimización
 """
 
 import torch

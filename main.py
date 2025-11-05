@@ -19,10 +19,8 @@ from realtime_recognition import run_realtime_recognition
 
 
 def print_header():
-    """Imprime el encabezado del sistema"""
     print("\n" + "="*70)
     print(" 🤟 SISTEMA DE RECONOCIMIENTO LSC")
-    print(" Universidad de San Buenaventura Cali")
     print(" Procesamiento Digital de Imágenes")
     print("="*70 + "\n")
 
@@ -38,7 +36,7 @@ def print_system_info():
         print(f"✓ CUDA Version: {torch.version.cuda}")
         print(f"✓ Memoria GPU: {torch.cuda.get_device_properties(0).total_memory / 1e9:.2f} GB")
     else:
-        print("⚠️  Usando CPU (el entrenamiento será más lento)")
+        print(" Usando CPU (el entrenamiento será más lento)")
     
     print(f"✓ PyTorch Version: {torch.__version__}")
     print(f"✓ Dispositivo configurado: {Config.DEVICE}")
@@ -47,32 +45,32 @@ def print_system_info():
     if os.path.exists(Config.DATASET_PATH):
         print(f"✓ Dataset encontrado: {Config.DATASET_PATH}")
     else:
-        print(f"⚠️  Dataset no encontrado: {Config.DATASET_PATH}")
+        print(f" Dataset no encontrado: {Config.DATASET_PATH}")
     
     # Modelo
     if os.path.exists(Config.MODEL_PATH):
         print(f"✓ Modelo entrenado encontrado: {Config.MODEL_PATH}")
     else:
-        print(f"⚠️  Modelo no encontrado: {Config.MODEL_PATH}")
+        print(f" Modelo no encontrado: {Config.MODEL_PATH}")
     
     print("-" * 70 + "\n")
 
 
 def print_menu():
     """Imprime el menú principal"""
-    print("📌 Opciones Disponibles:")
+    print("Opciones Disponibles:")
     print("-" * 70)
-    print("  1. 🎓 Entrenar modelo")
-    print("  2. 📹 Reconocimiento en tiempo real")
-    print("  3. ℹ️  Información del sistema")
-    print("  4. ⚙️  Configuración")
-    print("  5. 🚪 Salir")
+    print("  1. Entrenar modelo")
+    print("  2. Reconocimiento en tiempo real")
+    print("  3. Información del sistema")
+    print("  4. Configuración")
+    print("  5. Salir")
     print("-" * 70)
 
 
 def show_configuration():
     """Muestra la configuración actual"""
-    print("\n⚙️  Configuración Actual:")
+    print("\n  Configuración Actual:")
     print("="*70)
     print(f"  Tamaño de imagen: {Config.IMG_SIZE}x{Config.IMG_SIZE}")
     print(f"  Canales: {Config.IMG_CHANNELS}")
@@ -89,7 +87,7 @@ def show_configuration():
 
 def show_training_tips():
     """Muestra consejos para el entrenamiento"""
-    print("\n💡 Consejos para el Entrenamiento:")
+    print("\n Consejos para el Entrenamiento:")
     print("-" * 70)
     print("  • Asegúrese de tener el dataset en la carpeta correcta")
     print("  • Recomendado: Mínimo 100 imágenes por clase")
@@ -102,7 +100,7 @@ def show_training_tips():
 
 def show_realtime_tips():
     """Muestra consejos para reconocimiento en tiempo real"""
-    print("\n💡 Consejos para Reconocimiento en Tiempo Real:")
+    print("\n Consejos para Reconocimiento en Tiempo Real:")
     print("-" * 70)
     print("  • Asegúrese de tener buena iluminación")
     print("  • Coloque la mano dentro del recuadro verde")
@@ -135,16 +133,16 @@ def main():
         print_menu()
         
         try:
-            opcion = input("\n👉 Seleccione una opción: ").strip()
+            opcion = input("\n Seleccione una opción: ").strip()
             
             if opcion == "1":
                 # Entrenar modelo
                 print("\n" + "="*70)
-                print("🎓 MODO ENTRENAMIENTO")
+                print(" MODO ENTRENAMIENTO")
                 print("="*70)
                 
                 if not os.path.exists(Config.DATASET_PATH):
-                    print(f"\n❌ Error: Dataset no encontrado en '{Config.DATASET_PATH}'")
+                    print(f"\n Error: Dataset no encontrado en '{Config.DATASET_PATH}'")
                     print("Por favor, coloque las imágenes en la carpeta correcta.")
                     input("\nPresione Enter para continuar...")
                     continue
@@ -154,19 +152,19 @@ def main():
                 confirm = input("¿Desea continuar con el entrenamiento? (s/n): ").strip().lower()
                 if confirm == 's':
                     train_model()
-                    print("\n✅ Entrenamiento finalizado!")
+                    print("\n Entrenamiento finalizado!")
                     input("\nPresione Enter para continuar...")
                 else:
-                    print("\n❌ Entrenamiento cancelado.")
+                    print("\n Entrenamiento cancelado.")
             
             elif opcion == "2":
                 # Reconocimiento en tiempo real
                 print("\n" + "="*70)
-                print("📹 MODO RECONOCIMIENTO EN TIEMPO REAL")
+                print(" MODO RECONOCIMIENTO EN TIEMPO REAL")
                 print("="*70)
                 
                 if not os.path.exists(Config.MODEL_PATH):
-                    print(f"\n❌ Error: Modelo no encontrado en '{Config.MODEL_PATH}'")
+                    print(f"\n Error: Modelo no encontrado en '{Config.MODEL_PATH}'")
                     print("Debe entrenar el modelo primero (Opción 1).")
                     input("\nPresione Enter para continuar...")
                     continue
@@ -177,7 +175,7 @@ def main():
                 if confirm == 's':
                     run_realtime_recognition()
                 else:
-                    print("\n❌ Reconocimiento cancelado.")
+                    print("\n Reconocimiento cancelado.")
             
             elif opcion == "3":
                 # Información del sistema
@@ -192,24 +190,24 @@ def main():
             elif opcion == "5":
                 # Salir
                 print("\n" + "="*70)
-                print("👋 ¡Gracias por usar el Sistema de Reconocimiento LSC!")
+                print(" ¡Gracias por usar el Sistema de Reconocimiento LSC!")
                 print("Universidad de San Buenaventura Cali")
                 print("="*70 + "\n")
                 break
             
             else:
-                print("\n❌ Opción no válida. Por favor, seleccione una opción del 1 al 5.")
+                print("\n Opción no válida. Por favor, seleccione una opción del 1 al 5.")
                 input("\nPresione Enter para continuar...")
         
         except KeyboardInterrupt:
-            print("\n\n⚠️  Interrupción detectada.")
+            print("\n\n Interrupción detectada.")
             confirm = input("¿Desea salir del programa? (s/n): ").strip().lower()
             if confirm == 's':
-                print("\n👋 ¡Hasta luego!\n")
+                print("\n ¡Hasta luego!\n")
                 break
         
         except Exception as e:
-            print(f"\n❌ Error inesperado: {e}")
+            print(f"\n Error inesperado: {e}")
             print("Por favor, reporte este error.")
             input("\nPresione Enter para continuar...")
 
@@ -218,6 +216,6 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as e:
-        print(f"\n❌ Error crítico: {e}")
+        print(f"\n Error crítico: {e}")
         print("El programa se cerrará.")
         input("\nPresione Enter para salir...")
